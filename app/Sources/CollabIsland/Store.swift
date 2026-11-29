@@ -24,6 +24,7 @@ struct TaskItem: Identifiable, Equatable {
     var summary: String
     var kind: String
     var start: Double
+    let timeoutStart: Double     // 补录派发按事件时间超时，步骤链仍按写入时间排列
     var end: Double?
     var status: Status
     var err: String?
@@ -85,7 +86,8 @@ struct Flight: Identifiable, Equatable {
     func quotaCardOpened(refreshGemini: Bool) {
         let now = Date()
         refreshQuotaTime(now)
-        guard refreshGemini else { return }
+        // 录屏只展示已缓存的额度，悬停时不运行用量查询 CLI。
+        guard refreshGemini, !events.contains(where: { ($0["round"] as? String)?.hasPrefix("showcase-") == true }) else { return }
         if let sampled = quota["gemini"]?.sampledAt,
            (0..<30 * 60).contains(now.timeIntervalSince(sampled)) { return }
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -201,13 +203,14 @@ struct Flight: Identifiable, Equatable {
         recompute()
     }
 
-    /// 排序键：先按时间，同一毫秒再按序号（seq），保证顺序稳定
+    /// 排序键：先按写入时间（普通事件即 ts），同一毫秒再按序号（seq）。
     struct Key: Comparable {      // 先按时间、同一毫秒再按序号（完整比较，不取模）
         let ts: Double, seq: Int
         static func < (a: Key, b: Key) -> Bool { a.ts != b.ts ? a.ts < b.ts : a.seq < b.seq }
     }
     static func key(_ e: [String: Any]) -> Key {
-        Key(ts: (e["ts"] as! NSNumber).doubleValue, seq: (e["seq"] as? NSNumber)?.intValue ?? 0)
+        Key(ts: (e["recorded_ts"] as? NSNumber ?? e["ts"] as! NSNumber).doubleValue,
+            seq: (e["seq"] as? NSNumber)?.intValue ?? 0)
     }
 
     static func valid(_ e: [String: Any]) -> Bool {
@@ -263,15 +266,15 @@ struct Flight: Identifiable, Equatable {
                 let who = canonical(selfWork ? ((e["from"] as? String) ?? "claude") : (e["to"] as! String))
                 see(who)
                 tasks[id] = TaskItem(id: id, who: who, selfWork: selfWork, summary: e["summary"] as? String ?? "", kind: e["kind"] as? String ?? "",
-                                     start: ts, end: nil, status: .run)
+                                     start: Store.key(e).ts / 1000, timeoutStart: ts, end: nil, status: .run)
                 order.append(id)
             } else if var t = tasks[id], ["return", "error", "claude_done"].contains(ev) {
-                t.end = ts; t.status = ev == "error" ? .bad : .ok; t.err = e["summary"] as? String
+                t.end = Store.key(e).ts / 1000; t.status = ev == "error" ? .bad : .ok; t.err = e["summary"] as? String
                 tasks[id] = t
             }
         }
         var list = order.compactMap { tasks[$0] }
-        for i in list.indices where list[i].status == .run && now - list[i].start > Store.timeout { list[i].status = .lost }
+        for i in list.indices where list[i].status == .run && now - list[i].timeoutStart > Store.timeout { list[i].status = .lost }
         var rs = 0, pe = list.first.map { $0.end ?? $0.start } ?? 0
         for i in list.indices.dropFirst() {
             if list[i].start - pe > Store.roundGap { rs = i }
@@ -292,7 +295,7 @@ struct Flight: Identifiable, Equatable {
         for k in Set(list.map(\.who)) {
             guard let last = list.last(where: { $0.who == k }) else { continue }
             if last.status == .bad, let e = last.end, now - e < Store.errShow { st[k] = .error; focus[k] = last; next = min(next, e + Store.errShow) }
-            if last.status == .lost, now - last.start - Store.timeout < Store.lostShow { st[k] = .lost; focus[k] = last; next = min(next, last.start + Store.timeout + Store.lostShow) }
+            if last.status == .lost, now - last.timeoutStart - Store.timeout < Store.lostShow { st[k] = .lost; focus[k] = last; next = min(next, last.timeoutStart + Store.timeout + Store.lostShow) }
         }
         var waiting: Set<String> = []
         if let h = hub {
@@ -300,7 +303,7 @@ struct Flight: Identifiable, Equatable {
             else if !ext.contains(where: { $0.who == h }), !ext.isEmpty { st[h] = .wait; waiting = Set(ext.map(\.who)) }
             else if let r = lastRet, let e = r.end, now - e < Store.synth { st[h] = .synth; focus[h] = r; next = min(next, e + Store.synth) }
         }
-        for t in list where t.status == .run { next = min(next, t.start + Store.timeout) }
+        for t in list where t.status == .run { next = min(next, t.timeoutStart + Store.timeout) }
         let lastAct = rnd.compactMap(\.end).max() ?? 0
         let live = !ext.isEmpty || !mine.isEmpty || (lastAct > 0 && now - lastAct < Store.live)
         if live && ext.isEmpty && mine.isEmpty { next = min(next, lastAct + Store.live) }

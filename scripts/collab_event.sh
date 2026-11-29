@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # collab_event.sh — 往协同交接记录里追加一行（给可视化页面用）。失败不影响调用方。
 # 用法: collab_event.sh <dispatch|return|error|claude_start|claude_done> <from> <to> <task_id> [摘要] [kind]
-# 环境变量: COLLAB_ROUND（本轮编号，可选）, COLLAB_STEP（串行第几步，可选）
+# 环境变量: COLLAB_ROUND（本轮编号）, COLLAB_STEP（串行第几步）, COLLAB_TS（Unix 毫秒），均可选。
 # 输出默认到共享数据目录；COLLAB_EVENTS 可指定单个日志文件。
 SCRIPT_DIR="$(cd -- "$(dirname "$0")" && pwd)" || exit 0
 if [[ -n "${COLLAB_EVENTS:-}" ]]; then
@@ -49,7 +49,12 @@ with open(os.path.join(directory, ".events.lock"), "a") as lock:
     except FileNotFoundError:
         pass
 
-    rec = {"ts": now, "event": ev, "from": frm, "to": to, "task": task}
+    stamp = os.environ.get("COLLAB_TS", "")
+    ts = int(stamp) if stamp.isascii() and stamp.isdecimal() else now
+    rec = {"ts": ts, "event": ev, "from": frm, "to": to, "task": task}
+    if ts != now:
+        # 补录时保留真实写入顺序。超时和回执耗时仍按实际事件时间计算。
+        rec["recorded_ts"] = now
     if summary:
         rec["summary"] = summary
     if kind:
@@ -77,7 +82,7 @@ with open(os.path.join(directory, ".events.lock"), "a") as lock:
             if start_ts is None:
                 continue
             if record is rec:
-                record["duration_ms"] = now - start_ts
+                record["duration_ms"] = ts - start_ts
 
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
         lines.append((task_id, line))

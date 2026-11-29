@@ -16,7 +16,7 @@ BIN_DIR="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
 APP=build/CollabIsland.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/scripts"
 cp -X "$BIN_DIR/CollabIsland" "$BIN_DIR/collab-hook" "$APP/Contents/MacOS/"
-for script in ask_gpt.sh ask_gemini.sh collab_event.sh collab_mark.sh collab_quota.sh collab_quota.py collab_demo.sh collab_paths.py; do
+for script in ask_gpt.sh ask_gemini.sh collab_event.sh collab_mark.sh collab_quota.sh collab_quota.py collab_demo.sh collab_paths.py collab_showcase.sh collab_showcase_review.py; do
   cp -X "../scripts/$script" "$APP/Contents/Resources/scripts/"
 done
 cp -X ../LICENSE ../THIRD_PARTY_NOTICES "$APP/Contents/Resources/"

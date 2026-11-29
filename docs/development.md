@@ -30,6 +30,24 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 
 如需用已登录的 `codex` 和 `agy` 做集成测试，可为专用测试目录授权，再运行 `cd app && tools/mcp-runtime/real_cli_check.sh <项目ID> '<可核对的问题>' '<预期单行答案>'`。加 `--collaborate` 会额外创建待审提案。手验 App 时运行「演示」并检查卡片是否显示并行步骤、鼠标移入卡片后是否保持展开、移出后是否收起。
 
+## 宣传片录屏演示
+
+打开当前版本的协同岛。录屏前在设置里启用 Gemini、GPT、Claude，设 Claude 为主控，并按 **Gemini / GPT / Claude** 排序。这样 Claude 位于刘海右侧，两条派发光点都能跨过刘海，等待时也会朝同一侧倾斜。录屏时保持真实协作空闲，避免与菜单里的「运行演示」同时运行。
+
+```sh
+./scripts/collab_showcase.sh
+./scripts/collab_showcase.sh --pause --with-review
+./scripts/collab_showcase.sh --speed 2  # 快速走查
+```
+
+倒计时固定 3 秒，之后每幕会打印实际起始时间。默认分镜约 76 秒，带审批约 79 秒。`--speed 0.5~2` 缩放分镜的停留时间，App 的动效和状态失效时间按原速运行。`--pause` 在每幕开始前等回车，等待也计入实际时间。看到「现在把鼠标移到刘海上」时悬停 10 秒（默认速度）。额度行显示已有缓存，未缓存的服务会省略，演示期间悬停不会触发用量查询 CLI。
+
+`--with-review` 会建立一次性的 README 项目，位置在 `~/Library/Application Support/CollabIsland-showcase.XXXXXXXX`。到审批幕，在刘海卡片点击「项目变更待处理」，或从右键菜单打开「项目变更审批…」，选择终端里提示的 `showcase-…` 项目，依次点「应用改动」和「撤销」。审批段默认预留 9 秒。`--pause` 会等你按回车开始收尾，适合手动录审批。
+
+交接只写 `demo-events.jsonl`，生成的临时项目、授权和审批记录会在收尾或 Ctrl-C 后清理。旧目录 `~/ai-collab/bin` 使用时，需要把同版本的 `collab_showcase.sh`、`collab_event.sh`、`collab_paths.py` 一起复制过去。启用审批还需要 `collab_showcase_review.py`。
+
+调整分镜和时长时改 `scripts/collab_showcase.sh` 的 `scene`、`event`、`hold`，再用 `--speed 2` 走一遍。失联场景依靠 `collab_event.sh` 的 `COLLAB_TS`（Unix 毫秒），写入时间保留在 `recorded_ts` 供步骤链排序。状态窗口见 `app/Sources/CollabIsland/Store.swift`。
+
 ## 调试变量
 
 下表用于 SwiftPM 的 debug 构建。应将渲染路径指向 `.build/` 或自己的测试目录。
