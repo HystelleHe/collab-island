@@ -74,6 +74,9 @@ git ls-files "${list[@]}" -z | (
     # 只豁免根 MIT 许可证要求保留的一行公开署名。
     if matches="$(grep -aniE -e "$identity" -e "$device" -e "$identifier" -e "$credentials" -e "$assignments" -- "$source")"; then
       if [[ "$file" == LICENSE && "$matches" == "3:Copyright (c) 2026 Hyst"[e]"lleHe" ]]; then continue; fi
+      # 公开仓库地址里的 GitHub 用户名本身是公开信息，豁免这一种写法。
+      matches="$(printf '%s\n' "$matches" | grep -v 'github\.com/Hyst[e]lleHe/collab-island' || true)"
+      if [[ -z "$matches" ]]; then continue; fi
       printf 'FAIL %s（敏感模式，行 %s）\n' "$file" "$(printf '%s\n' "$matches" | cut -d: -f1 | paste -sd, -)" >&2
       failures=$((failures + 1))
     elif [[ $? != 1 ]]; then
