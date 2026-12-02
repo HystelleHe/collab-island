@@ -80,6 +80,7 @@ final class MCPReviewWindow: ObservableObject {
             newWindow.title = "项目变更审批"
             newWindow.minSize = NSSize(width: 760, height: 480)
             newWindow.isReleasedWhenClosed = false
+            newWindow.acceptsMouseMovedEvents = true
             newWindow.contentViewController = NSHostingController(rootView: view)
             newWindow.center()
             window = newWindow

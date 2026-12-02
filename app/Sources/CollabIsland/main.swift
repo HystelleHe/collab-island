@@ -1,14 +1,10 @@
 // 协同岛（原生版）—— 基于 DynamicNotchKit（MIT）的刘海组件。
 // 刘海屏：平时在刘海左右显示 logo（compact），悬停展开卡片。
-// 无刘海屏：空闲时隐藏，有任务时显示 logo，在屏顶中央或卡片上短暂停留后展开。
+// 无刘海屏：空闲时隐藏，有状态时显示细指示条，屏顶中央短暂停留后展开。
 import AppKit
 import SwiftUI
 import Combine
 import DynamicNotchKit
-
-@MainActor final class UIState: ObservableObject {
-    @Published var rowOnly = false
-}
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private struct DisplayTarget: Equatable {
@@ -24,20 +20,19 @@ import DynamicNotchKit
     }
 
     let store = Store()
-    let ui = UIState()
     let reviews = MCPReviewWindow()
     let cfg = ConfigStore()
     lazy var settings = SettingsWindowController(cfg: cfg, store: store)
-    var notch: DynamicNotch<AnyView, AnyView, AnyView>!
-    var bag = Set<AnyCancellable>()
-    var hoverTask: Task<Void, Never>?
-    var edgeMonitors: [Any] = []
-    var expandedForHover = false
+    private lazy var floating = FloatingIsland(content: { [store, cfg, reviews] in
+        ExpandedRoot(store: store, cfg: cfg, reviews: reviews)
+    }, onExpand: { [weak self] in self?.refreshCardQuota() })
+    private var notch: DynamicNotch<AnyView, AnyView, AnyView>!
+    private var bag = Set<AnyCancellable>()
+    private var hoverTask: Task<Void, Never>?
+    private var expandedForHover = false
     private var displayTarget: DisplayTarget?
 
-    static let expandDelay = 0.30, collapseDelay = 0.35     // 悬停后延迟展开，离开后延迟收起。
-    static let floatingCollapseDelay = 0.50
-    static let edgeHalfWidth: CGFloat = 160, minimumEdgeHeight: CGFloat = 24
+    private static let expandDelay = 0.30, collapseDelay = 0.35  // 刘海屏的原有悬停延时。
 
     override init() {
         super.init()
@@ -46,13 +41,13 @@ import DynamicNotchKit
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        let store = store, ui = ui, cfg = cfg, reviews = reviews
+        let store = store, cfg = cfg, reviews = reviews
         AppActions.openSettings = { [weak self] in self?.settings.show() }
         AppActions.runDemo = { DemoRunner.run(paths: store.paths) }
         AppActions.openReviews = { [weak self] in self?.reviews.show() }
         // App 统一决定显示器和悬停收回，避免框架另行搬移面板或延迟隐藏。
-        notch = DynamicNotch(hoverBehavior: [], style: .auto, automaticallyRepositionsOnScreenChanges: false) {
-            AnyView(ExpandedRoot(store: store, ui: ui, cfg: cfg, reviews: reviews))
+        notch = DynamicNotch(hoverBehavior: [], style: .notch, automaticallyRepositionsOnScreenChanges: false) {
+            AnyView(ExpandedRoot(store: store, cfg: cfg, reviews: reviews))
         } compactLeading: {
             AnyView(SideView(store: store, cfg: cfg, leading: true))
         } compactTrailing: {
@@ -61,25 +56,17 @@ import DynamicNotchKit
         notch.transitionConfiguration.skipIntermediateHides = true   // 收起/展开直接变形，不先消失再出现
 
         notch.$isHovering.removeDuplicates().sink { [weak self] h in self?.hoverChanged(h) }.store(in: &bag)
-        store.onLiveChange = { [weak self] _ in self?.settle() }
+        Publishers.CombineLatest(
+            store.$taskActivity,
+            reviews.$pendingCount.map { $0 > 0 }.removeDuplicates()
+        ).sink { [weak self] activity, pending in
+            self?.floating.setStatus(FloatingStatus(running: activity.running, error: activity.recentError, pendingReview: pending))
+        }.store(in: &bag)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .debounce(for: .seconds(0.6), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.settle() }.store(in: &bag)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in self?.store.reload(); self?.settle() }.store(in: &bag)
-
-        // 全局监听收到其他 App 的事件，本地监听补上当前 App 自己收到的事件。
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkTopEdge() }
-        }) {
-            edgeMonitors.append(global)
-        }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] event in
-            self?.checkTopEdge()
-            return event
-        }) {
-            edgeMonitors.append(local)
-        }
 
         #if DEBUG
         if ProcessInfo.processInfo.environment["COLLAB_SETTINGS_RENDER"] != nil { DispatchQueue.main.async { self.settings.show() } }
@@ -89,9 +76,6 @@ import DynamicNotchKit
         store.start()
         store.startQuotaRefresh()
         reviews.start()
-        reviews.$pendingCount.removeDuplicates().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.settle() }
-        }.store(in: &bag)
         settle()
     }
 
@@ -102,40 +86,36 @@ import DynamicNotchKit
 
     func applicationWillTerminate(_ notification: Notification) {
         hoverTask?.cancel()
-        edgeMonitors.forEach { NSEvent.removeMonitor($0) }
+        floating.deactivate()
     }
 
     /// 刘海屏优先，否则用系统主显示器。设置窗口获得焦点时，面板仍留在原屏。
-    var screen: NSScreen? {
+    private var screen: NSScreen? {
         let screens = NSScreen.screens
         return screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? screens.first
     }
-    var showsGeminiQuota: Bool { cfg.enabled.contains { Presets.find($0.id)?.quotaKey == "gemini" } }
+    private func refreshCardQuota() {
+        let showsGeminiQuota = cfg.enabled.contains { Presets.find($0.id)?.quotaKey == "gemini" }
+        store.quotaCardOpened(refreshGemini: showsGeminiQuota)
+    }
 
-    /// 根据"是否悬停 / 是否有任务 / 屏幕类型"决定该处于哪个状态
-    func settle() {
+    private func settle() {
+        let screen = self.screen
+        let target = screen.map(DisplayTarget.init)
+        if displayTarget != target {
+            displayTarget = target
+            cancelHoverTask()
+            expandedForHover = false
+        }
+        if let screen, target?.hasNotch == false {
+            floating.show(on: screen)
+        } else {
+            floating.deactivate()
+        }
         Task { @MainActor in
-            let screen = self.screen
-            let target = screen.map(DisplayTarget.init)
-            let displayChanged = displayTarget != target
-            if displayChanged {
-                displayTarget = target
-                cancelHoverTask()
-                expandedForHover = false
-            }
-            guard let screen, let target else { await notch.hide(); return }
-            if target.hasNotch {
-                ui.rowOnly = false
-                if expandedForHover { await notch.expand(on: screen) } else { await notch.compact(on: screen) }
-            } else {
-                if expandedForHover || store.isLive || reviews.pendingCount > 0 || (!displayChanged && notch.isHovering) {
-                    ui.rowOnly = !expandedForHover
-                    await notch.expand(on: screen)
-                } else {
-                    await notch.hide()
-                }
-                checkTopEdge()
-            }
+            guard displayTarget == target else { return }
+            guard let screen, target?.hasNotch == true else { await notch.hide(); return }
+            if expandedForHover { await notch.expand(on: screen) } else { await notch.compact(on: screen) }
         }
     }
 
@@ -144,17 +124,8 @@ import DynamicNotchKit
         hoverTask = nil
     }
 
-    private func hoverChanged(_ cardHovered: Bool) {
-        updateHoverIntent(cardHovered: cardHovered)
-        // 任务可能在指针停留于 logo 行时结束，等指针离开后再隐藏。
-        if !cardHovered, displayTarget?.hasNotch == false, !expandedForHover, !store.isLive, reviews.pendingCount == 0 {
-            settle()
-        }
-    }
-
-    private func updateHoverIntent(cardHovered: Bool) {
-        guard let screen, let target = displayTarget, target == DisplayTarget(screen) else { return }
-        let wantsExpanded = cardHovered || (!target.hasNotch && isInTopEdge(of: screen))
+    private func hoverChanged(_ wantsExpanded: Bool) {
+        guard let screen, let target = displayTarget, target.hasNotch, target == DisplayTarget(screen) else { return }
         if wantsExpanded == expandedForHover {
             cancelHoverTask()
             return
@@ -162,88 +133,58 @@ import DynamicNotchKit
 
         // 区域内移动不重置停留时间，回到原状态才取消计时。
         guard hoverTask == nil else { return }
-        let delay = wantsExpanded ? Self.expandDelay : (target.hasNotch ? Self.collapseDelay : Self.floatingCollapseDelay)
+        let delay = wantsExpanded ? Self.expandDelay : Self.collapseDelay
         hoverTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             hoverTask = nil
             guard let screen = self.screen, target == DisplayTarget(screen) else { return }
-            let stillWantsExpanded = notch.isHovering || (!target.hasNotch && isInTopEdge(of: screen))
-            guard stillWantsExpanded == wantsExpanded else { return }
+            guard notch.isHovering == wantsExpanded else { return }
             expandedForHover = wantsExpanded
-            if wantsExpanded { store.quotaCardOpened(refreshGemini: showsGeminiQuota) }
+            if wantsExpanded { refreshCardQuota() }
             settle()
         }
     }
 
-    private func checkTopEdge() {
-        guard displayTarget?.hasNotch == false else { return }
-        updateHoverIntent(cardHovered: notch.isHovering)
-    }
-
-    private func isInTopEdge(of screen: NSScreen) -> Bool {
-        let frame = screen.frame
-        let point = NSEvent.mouseLocation
-        // 菜单栏自动隐藏时仍保留最小触发高度。坐标使用 AppKit 的逻辑点。
-        let height = max(Self.minimumEdgeHeight, frame.maxY - screen.visibleFrame.maxY)
-        return point.x >= frame.minX && point.x < frame.maxX && abs(point.x - frame.midX) <= Self.edgeHalfWidth
-            && point.y > frame.minY && point.y <= frame.maxY && point.y >= frame.maxY - height
-    }
-
     #if DEBUG
-    fileprivate func renderCard(to path: String) {
-        let floating = ProcessInfo.processInfo.environment["COLLAB_RENDER_STYLE"] == "floating"
+    fileprivate func renderPreview(to path: String) {
+        let env = ProcessInfo.processInfo.environment
+        let style = env["COLLAB_RENDER_STYLE"]
+        let light = style == "floating" || style == "indicator"
         store.reload()
         let content: AnyView
-        if floating {
-            let preview = DynamicNotch(style: .floating, automaticallyRepositionsOnScreenChanges: false) { [self] in
-                ExpandedRoot(store: store, ui: ui, cfg: cfg, reviews: reviews)
-            }
-            content = AnyView(preview.floatingPreview.padding(20).background(Color(nsColor: .windowBackgroundColor))
-                .environment(\.colorScheme, .light))
+        if style == "indicator" {
+            let status = env["COLLAB_RENDER_STATUS"].flatMap(FloatingStatus.init(rawValue:)) ?? .live
+            content = AnyView(FloatingIndicator(status: status, animated: false))
+        } else if style == "floating" {
+            content = AnyView(FloatingCard(content: ExpandedRoot(store: store, cfg: cfg, reviews: reviews)))
         } else {
-            content = AnyView(ExpandedView(store: store, cfg: cfg).padding(15).background(.black).environment(\.colorScheme, .dark))
+            content = AnyView(ExpandedView(store: store, cfg: cfg).padding(15).background(.black))
         }
-        let renderer = ImageRenderer(content: content)
+        let renderer = ImageRenderer(content: content
+            .padding(light ? 20 : 0)
+            .background(light ? Color(nsColor: .windowBackgroundColor) : .black)
+            .environment(\.colorScheme, light ? .light : .dark))
         renderer.scale = 2
         var image: CGImage?
-        if let appearance = NSAppearance(named: floating ? .aqua : .darkAqua) {
+        if let appearance = NSAppearance(named: light ? .aqua : .darkAqua) {
             appearance.performAsCurrentDrawingAppearance { image = renderer.cgImage }
         } else {
             image = renderer.cgImage
         }
         guard let image,
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            fputs("无法渲染卡片 PNG\n", stderr)
+            fputs("无法渲染预览 PNG\n", stderr)
             exit(1)
         }
         do {
             try png.write(to: URL(fileURLWithPath: path))
         } catch {
-            fputs("无法写入卡片 PNG：\(error.localizedDescription)\n", stderr)
+            fputs("无法写入预览 PNG：\(error.localizedDescription)\n", stderr)
             exit(1)
         }
     }
     #endif
-}
-
-struct ExpandedRoot: View {
-    @ObservedObject var store: Store
-    @ObservedObject var ui: UIState
-    @ObservedObject var cfg: ConfigStore
-    @ObservedObject var reviews: MCPReviewWindow
-    var body: some View {
-
-        VStack(spacing: 6) {
-            if reviews.pendingCount > 0 {
-                Button { reviews.showPending() } label: {
-                    Label("\(reviews.pendingCount) 项项目变更待处理", systemImage: "doc.badge.ellipsis")
-                }
-                .buttonStyle(.bordered)
-            }
-            ExpandedView(store: store, cfg: cfg, floatingRowOnly: ui.rowOnly)
-        }
-    }
 }
 
 #if DEBUG
@@ -263,7 +204,7 @@ if fixtureEnv["COLLAB_MCP_TEST_DECISION"] != nil || fixtureEnv["COLLAB_MCP_TEST_
 }
 // 导出 SwiftUI 预览时跳过窗口事件循环，未接显示器也能验收配色。
 if let path = fixtureEnv["COLLAB_RENDER"] {
-    MainActor.assumeIsolated { AppDelegate().renderCard(to: path) }
+    MainActor.assumeIsolated { AppDelegate().renderPreview(to: path) }
     exit(0)
 }
 #endif

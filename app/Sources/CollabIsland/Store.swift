@@ -38,6 +38,11 @@ struct Flight: Identifiable, Equatable {
 }
 
 @MainActor final class Store: ObservableObject {
+    struct TaskActivity: Equatable {
+        var running = false
+        var recentError = false
+    }
+
     static let timeout = 20.0 * 60, roundGap = 10.0 * 60, synth = 8.0, errShow = 10.0, lostShow = 60.0, live = 20.0
     static let flightDuration = 0.95
 
@@ -47,6 +52,7 @@ struct Flight: Identifiable, Equatable {
     @Published var waitingOn: Set<String> = []          // 主控正在等谁
     @Published var round: [TaskItem] = []
     @Published var isLive = false
+    @Published private(set) var taskActivity = TaskActivity()
     @Published var flights: [Flight] = []
     @Published private(set) var quota: [String: QuotaRow] = [:]
     @Published private(set) var quotaTime = Date()
@@ -68,7 +74,6 @@ struct Flight: Identifiable, Equatable {
     private var lastGeminiRequest: TimeInterval?
     private var lastQuotaData = Data()
     private var lastRaw = ""
-    var onLiveChange: ((Bool) -> Void)?
 
     func start() { watch(); watchFiles(); reload() }
 
@@ -292,9 +297,13 @@ struct Flight: Identifiable, Equatable {
         var st: [String: NodeState] = [:], focus: [String: TaskItem] = [:]
         for t in ext { st[t.who] = t.selfWork ? .write : .working(review: t.kind == "review"); focus[t.who] = t }
         var next: Double = .infinity
+        var taskActivity = TaskActivity(running: !ext.isEmpty || !mine.isEmpty)
         for k in Set(list.map(\.who)) {
             guard let last = list.last(where: { $0.who == k }) else { continue }
-            if last.status == .bad, let e = last.end, now - e < Store.errShow { st[k] = .error; focus[k] = last; next = min(next, e + Store.errShow) }
+            if last.status == .bad, let e = last.end, now - e < Store.errShow {
+                taskActivity.recentError = true
+                st[k] = .error; focus[k] = last; next = min(next, e + Store.errShow)
+            }
             if last.status == .lost, now - last.timeoutStart - Store.timeout < Store.lostShow { st[k] = .lost; focus[k] = last; next = min(next, last.timeoutStart + Store.timeout + Store.lostShow) }
         }
         var waiting: Set<String> = []
@@ -305,8 +314,9 @@ struct Flight: Identifiable, Equatable {
         }
         for t in list where t.status == .run { next = min(next, t.timeoutStart + Store.timeout) }
         let lastAct = rnd.compactMap(\.end).max() ?? 0
-        let live = !ext.isEmpty || !mine.isEmpty || (lastAct > 0 && now - lastAct < Store.live)
-        if live && ext.isEmpty && mine.isEmpty { next = min(next, lastAct + Store.live) }
+        // 展开卡片保留已完成步骤，指示条只显示仍在运行的任务或短时错误。
+        let live = taskActivity.running || (lastAct > 0 && now - lastAct < Store.live)
+        if live && !taskActivity.running { next = min(next, lastAct + Store.live) }
 
         for k in Set(states.keys).union(st.keys) where states[k] != st[k] { stateSince[k] = Date() }
         if states != st { states = st }
@@ -314,7 +324,8 @@ struct Flight: Identifiable, Equatable {
         if waitingOn != waiting { waitingOn = waiting }
         if round != rnd { round = rnd }
         if seenAgents != seen { seenAgents = seen }
-        if isLive != live { isLive = live; onLiveChange?(live) }
+        if isLive != live { isLive = live }
+        if self.taskActivity != taskActivity { self.taskActivity = taskActivity }
 
         deadline?.cancel()
         if next.isFinite {

@@ -18,6 +18,7 @@ import UniformTypeIdentifiers
             w.title = "协同岛设置"
             w.styleMask = [.titled, .closable, .miniaturizable]
             w.isReleasedWhenClosed = false
+            w.acceptsMouseMovedEvents = true
             w.setContentSize(NSSize(width: 560, height: 520))
             w.center()
             window = w

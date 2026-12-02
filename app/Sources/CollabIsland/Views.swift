@@ -268,10 +268,27 @@ struct GlowLine: View {
 
 // MARK: - 展开卡片：有任务时显示步骤链 + 额度；空闲时只显示额度
 
+struct ExpandedRoot: View {
+    @ObservedObject var store: Store
+    @ObservedObject var cfg: ConfigStore
+    @ObservedObject var reviews: MCPReviewWindow
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if reviews.pendingCount > 0 {
+                Button { reviews.showPending() } label: {
+                    Label("\(reviews.pendingCount) 项项目变更待处理", systemImage: "doc.badge.ellipsis")
+                }
+                .buttonStyle(.bordered)
+            }
+            ExpandedView(store: store, cfg: cfg)
+        }
+    }
+}
+
 struct ExpandedView: View {
     @ObservedObject var store: Store
     @ObservedObject var cfg: ConfigStore
-    var floatingRowOnly = false          // 无刘海屏、未悬停时只显示一排 logo
     #if DEBUG
     @State private var hoveredStep: String? = ProcessInfo.processInfo.environment["COLLAB_HOVER_STEP"]   // 调试：渲染时直接展开某一步的气泡
     #else
@@ -280,21 +297,10 @@ struct ExpandedView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            if floatingRowOnly {
-                let lay = IslandLayout.make(cfg, store)
-                HStack(spacing: 10) {
-                    ForEach(lay.left + lay.right, id: \.self) { id in
-                        let look = cfg.look(id)
-                        NodeView(look: look, state: store.state(id), since: store.stateSince[id] ?? .distantPast, low: isLow(store, look),
-                                 waitDir: lay.waitDir(hub: cfg.hubId, waiting: store.waitingOn))
-                    }
-                }
-            } else {
-                if store.isLive && !store.round.isEmpty { steps }
-                if !quotaAgents.isEmpty { quotaRows }
-            }
+            if store.isLive && !store.round.isEmpty { steps }
+            if !quotaAgents.isEmpty { quotaRows }
         }
-        .frame(width: floatingRowOnly ? nil : 380)
+        .frame(width: 380)
         .modifier(IslandMenu())
     }
 

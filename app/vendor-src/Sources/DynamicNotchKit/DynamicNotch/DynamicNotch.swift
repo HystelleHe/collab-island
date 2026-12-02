@@ -298,6 +298,8 @@ extension DynamicNotch {
             return
         }
 
+        // 隐藏状态立即让鼠标穿透，关闭动画结束后再移除窗口。
+        windowController?.window?.ignoresMouseEvents = true
         withAnimation(effectiveClosingAnimation) {
             state = .hidden
             isHovering = false

@@ -27,11 +27,17 @@ struct NotchlessView<Expanded, CompactLeading, CompactTrailing>: View where Expa
     }
 }
 
-private struct FloatingCard<Content: View>: View {
+/// 无刘海卡片的外观，可用于按内容定尺寸的独立面板。
+public struct FloatingCard<Content: View>: View {
     let content: Content
     let cornerRadius: CGFloat
 
-    var body: some View {
+    public init(content: Content, cornerRadius: CGFloat = 20) {
+        self.content = content
+        self.cornerRadius = cornerRadius
+    }
+
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(15)
