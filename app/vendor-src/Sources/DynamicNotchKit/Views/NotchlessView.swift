@@ -31,14 +31,17 @@ struct NotchlessView<Expanded, CompactLeading, CompactTrailing>: View where Expa
 public struct FloatingCard<Content: View>: View {
     let content: Content
     let cornerRadius: CGFloat
+    let squareTop: Bool    // 贴着屏幕顶边时上方不做圆角
 
-    public init(content: Content, cornerRadius: CGFloat = 20) {
+    public init(content: Content, cornerRadius: CGFloat = 20, squareTop: Bool = false) {
         self.content = content
         self.cornerRadius = cornerRadius
+        self.squareTop = squareTop
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: squareTop ? 0 : cornerRadius, bottomLeadingRadius: cornerRadius,
+                                           bottomTrailingRadius: cornerRadius, topTrailingRadius: squareTop ? 0 : cornerRadius, style: .continuous)
         content
             .padding(15)
             .fixedSize()

@@ -57,14 +57,14 @@ struct FloatingPlacement: Equatable {
 
     var indicatorFrame: NSRect {
         let size = FloatingIndicator.size
-        // 菜单栏可见时贴下沿，自动隐藏时贴屏幕顶边。
-        return NSRect(x: frame.midX - size.width / 2, y: min(menuBottom, frame.maxY - size.height),
+        // 外接屏没有刘海，指示条直接贴屏幕最上沿（点击可穿透，不影响菜单栏）。
+        return NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height,
                       width: size.width, height: size.height)
     }
 
     func cardFrame(size: NSSize) -> NSRect {
         let width = ceil(size.width), height = ceil(size.height)
-        return NSRect(x: frame.midX - width / 2, y: menuBottom - height, width: width, height: height)
+        return NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
     }
 
     struct Hit {
@@ -115,6 +115,7 @@ extension FloatingPlacement {
     private var monitors: [Any] = []
     private var pending: Transition?
     private var timer: Task<Void, Never>?
+    private var watchTask: Task<Void, Never>?
 
     init(content: @escaping () -> ExpandedRoot, onExpand: @escaping () -> Void) {
         self.content = content
@@ -244,7 +245,7 @@ extension FloatingPlacement {
     private func openCard() {
         guard let placement else { return }
         let panel = FloatingPanel(interactive: true)
-        let view = FloatingCard(content: content()).onGeometryChange(for: CGSize.self, of: \.size) { [weak self, weak panel] size in
+        let view = FloatingCard(content: content(), squareTop: true).onGeometryChange(for: CGSize.self, of: \.size) { [weak self, weak panel] size in
             // 视图布局完成后，按当前内容调整窗口，再对静止指针复查。
             DispatchQueue.main.async {
                 guard let self, let panel, self.card === panel, let placement = self.placement else { return }
@@ -273,9 +274,20 @@ extension FloatingPlacement {
         }
         checkMouse()
         onExpand()
+        // 卡片打开期间每 120ms 复查一次鼠标位置，不依赖系统是否投递移动事件；卡片关闭后循环自然结束
+        watchTask?.cancel()
+        watchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let self, self.card === panel else { return }
+                self.checkMouse()
+            }
+        }
     }
 
     private func removePanels() {
+        watchTask?.cancel()
+        watchTask = nil
         card?.close()
         card = nil
         indicator?.close()
