@@ -30,6 +30,8 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 
 如需用已登录的 `codex` 和 `agy` 做集成测试，可为专用测试目录授权，再运行 `cd app && tools/mcp-runtime/real_cli_check.sh <项目ID> '<可核对的问题>' '<预期单行答案>'`。加 `--collaborate` 会额外创建待审提案。手验 App 时运行「演示」并检查卡片是否显示并行步骤、鼠标移入卡片后是否保持展开、移出后是否收起。
 
+悬浮卡片手验时，合盖并保留外接屏，分别在系统浅色和深色模式下检查黑底与额度条。将指针快速划过屏顶中央，卡片应保持原状。移入后停住 300 毫秒应展开。指针停在触发区或卡片上应保持展开，离开两处 500 毫秒后应隐藏或还原为任务图标行。开盖恢复双屏后，面板应回到内建刘海屏，并继续使用原有的紧凑样式与悬停行为。
+
 ## 宣传片录屏演示
 
 打开当前版本的协同岛。录屏前在设置里启用 Gemini、GPT、Claude，设 Claude 为主控，并按 **Gemini / GPT / Claude** 排序。这样 Claude 位于刘海右侧，两条派发光点都能跨过刘海，等待时也会朝同一侧倾斜。录屏时保持真实协作空闲，避免与菜单里的「运行演示」同时运行。
@@ -55,6 +57,7 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 | 变量 | 用途 |
 | --- | --- |
 | `COLLAB_RENDER` | 展开卡片 PNG 的输出路径，完成后退出 |
+| `COLLAB_RENDER_STYLE=floating` | 让 `COLLAB_RENDER` 在浅色背景上渲染实际悬浮卡片的黑底、描边和内容 |
 | `COLLAB_HOVER_STEP` | 渲染卡片时预选步骤 |
 | `COLLAB_SETTINGS_RENDER` / `COLLAB_SETTINGS_TAB` | 导出设置窗口 PNG，可指定设置页索引 0 到 3 |
 | `COLLAB_MCP_REVIEW_JOB` / `COLLAB_REVIEW_RENDER` | 打开某个审批回执并导出窗口 PNG |
@@ -63,8 +66,17 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 
 `tools/mcp-runtime/verify.py` 还使用内部的 `COLLAB_MCP_TEST_*` 变量，调用 debug App 的配置和审批测试入口。实际 CLI 手验与发布包使用系统沙箱。
 
+从仓库根目录运行下面的命令，可以在刘海屏上导出无刘海屏的样式。额度行读取已有 `quota.json`，也可用 `COLLAB_DATA_DIR` 指向测试数据目录。
+
+```sh
+cd app
+swift build
+COLLAB_RENDER="$PWD/.build/floating-light.png" COLLAB_RENDER_STYLE=floating .build/debug/CollabIsland
+open .build/floating-light.png
+```
+
 ## 维护入口
 
-调整刘海交互看 `app/Sources/CollabIsland/main.swift` 和 `Views.swift`。数据目录规则同时维护 `app/Sources/CollabMCP/CollabPaths.swift` 与 `scripts/collab_paths.py`。改额度采样看 `scripts/collab_quota.py` 和 `Quota.swift`，改 CLI 策略看 `MCPAdapters.swift`，改审批看 `MCPReviewWindow.swift` 与 `Sources/CollabMCP/` 的事务实现。更新 DynamicNotchKit 时复核鼠标跟踪、收起和展开过渡以及第三方许可。
+调整刘海交互看 `app/Sources/CollabIsland/main.swift` 和 `Views.swift`。悬浮卡片的触发区与延时在 `main.swift`，配色与圆角在 vendored DynamicNotchKit 的 `NotchlessView.swift`。数据目录规则同时维护 `app/Sources/CollabMCP/CollabPaths.swift` 与 `scripts/collab_paths.py`。改额度采样看 `scripts/collab_quota.py` 和 `Quota.swift`，改 CLI 策略看 `MCPAdapters.swift`，改审批看 `MCPReviewWindow.swift` 与 `Sources/CollabMCP/` 的事务实现。更新 DynamicNotchKit 时复核鼠标跟踪、收起和展开过渡以及第三方许可。
 
 新增运行脚本时同步检查 `app/build.sh` 的打包清单。更新后重新构建，用上面的验证命令和本地演示验收。

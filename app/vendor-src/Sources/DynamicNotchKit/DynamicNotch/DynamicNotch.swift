@@ -85,17 +85,20 @@ public final class DynamicNotch<Expanded, CompactLeading, CompactTrailing>: Obse
     @Published public private(set) var isHovering: Bool = false
 
     private var closePanelTask: Task<(), Never>? // Used to close the panel after hiding completes
+    private var windowPlacement: WindowPlacement?
 
     /// Creates a new DynamicNotch with custom content and style.
     /// - Parameters:
     ///   - hoverBehavior: defines the hover behavior of the notch, which allows for different interactions such as haptic feedback, increased shadow etc.
     ///   - style: the popover's style. If unspecified, the style will be automatically set according to the screen (notch or floating).
+    ///   - automaticallyRepositionsOnScreenChanges: whether to let the kit move visible panels after a display change.
     ///   - expanded: a SwiftUI View to be shown in the expanded state of the notch.
     ///   - compactLeading: a SwiftUI View to be shown in the compact leading state of the notch.
     ///   - compactTrailing: a SwiftUI View to be shown in the compact trailing state of the notch.
     public init(
         hoverBehavior: DynamicNotchHoverBehavior = .all,
         style: DynamicNotchStyle = .auto,
+        automaticallyRepositionsOnScreenChanges: Bool = true,
         @ViewBuilder expanded: @escaping () -> Expanded,
         @ViewBuilder compactLeading: @escaping () -> CompactLeading = { EmptyView() },
         @ViewBuilder compactTrailing: @escaping () -> CompactTrailing = { EmptyView() }
@@ -107,7 +110,9 @@ public final class DynamicNotch<Expanded, CompactLeading, CompactTrailing>: Obse
         self.compactLeadingContent = compactLeading()
         self.compactTrailingContent = compactTrailing()
 
-        observeScreenParameters()
+        if automaticallyRepositionsOnScreenChanges {
+            observeScreenParameters()
+        }
     }
 
     /// Creates a new DynamicNotch with custom content and style. Does not support the compact appearance.
@@ -175,11 +180,10 @@ extension DynamicNotch {
     }
 
     func _expand(on screen: NSScreen = NSScreen.screens[0], skipHide: Bool) async {
-        guard state != .expanded else { return }
+        let needsNewWindow = state == .hidden || !isPositioned(on: screen)
+        guard state != .expanded || needsNewWindow else { return }
 
         closePanelTask?.cancel()
-
-        let needsNewWindow = state == .hidden || windowController?.window?.screen != screen
 
         if needsNewWindow {
             // Create window but don't show it yet
@@ -192,18 +196,18 @@ extension DynamicNotch {
 
             // Now show window with animation already in progress
             showWindow()
+        } else if skipHide {
+            withAnimation(effectiveConversionAnimation) { state = .expanded }
         } else {
             // Window exists and we're transitioning from compact state
             Task { @MainActor in
-                if !skipHide {
-                    withAnimation(effectiveClosingAnimation) {
-                        self.state = .hidden
-                    }
-
-                    guard self.state == .hidden else { return }
-
-                    try? await Task.sleep(for: .seconds(0.25))
+                withAnimation(effectiveClosingAnimation) {
+                    self.state = .hidden
                 }
+
+                guard self.state == .hidden else { return }
+
+                try? await Task.sleep(for: .seconds(0.25))
 
                 withAnimation(effectiveConversionAnimation) {
                     self.state = .expanded
@@ -221,7 +225,8 @@ extension DynamicNotch {
     }
 
     func _compact(on screen: NSScreen = NSScreen.screens[0], skipHide: Bool) async {
-        guard state != .compact else { return }
+        let needsNewWindow = state == .hidden || !isPositioned(on: screen)
+        guard state != .compact || needsNewWindow else { return }
 
         if effectiveStyle(for: screen).isFloating {
             await hide()
@@ -235,8 +240,6 @@ extension DynamicNotch {
 
         closePanelTask?.cancel()
 
-        let needsNewWindow = state == .hidden || windowController?.window?.screen != screen
-
         if needsNewWindow {
             // Create window but don't show it yet
             initializeWindow(screen: screen, orderFront: false)
@@ -248,18 +251,18 @@ extension DynamicNotch {
 
             // Now show window with animation already in progress
             showWindow()
+        } else if skipHide {
+            withAnimation(effectiveConversionAnimation) { state = .compact }
         } else {
             // Window exists and we're transitioning from expanded state
             Task { @MainActor in
-                if !skipHide {
-                    withAnimation(effectiveClosingAnimation) {
-                        self.state = .hidden
-                    }
-
-                    try? await Task.sleep(for: .seconds(0.25))
-
-                    guard self.state == .hidden else { return }
+                withAnimation(effectiveClosingAnimation) {
+                    self.state = .hidden
                 }
+
+                try? await Task.sleep(for: .seconds(0.25))
+
+                guard self.state == .hidden else { return }
 
                 withAnimation(effectiveConversionAnimation) {
                     self.state = .compact
@@ -302,6 +305,8 @@ extension DynamicNotch {
 
         closePanelTask?.cancel()
         closePanelTask = Task {
+            // 隐藏动画期间可能重新展开，取消旧动画也要结束 hide() 的等待。
+            defer { completion?() }
             try? await Task.sleep(for: .seconds(0.25)) // Wait for most of animation
             guard Task.isCancelled != true else { return }
 
@@ -310,7 +315,6 @@ extension DynamicNotch {
 
             guard Task.isCancelled != true else { return }
             deinitializeWindow()
-            completion?()
         }
     }
 
@@ -334,6 +338,28 @@ extension DynamicNotch {
 // MARK: - Window Management
 
 private extension DynamicNotch {
+    struct WindowPlacement: Equatable {
+        let displayNumber: NSNumber?
+        let frame: NSRect
+        let notchSize: NSSize
+        let menubarHeight: CGFloat
+        let style: DynamicNotchStyle
+    }
+
+    func placement(on screen: NSScreen) -> WindowPlacement {
+        WindowPlacement(
+            displayNumber: screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+            frame: screen.frame,
+            notchSize: screen.notchFrameWithMenubarAsBackup.size,
+            menubarHeight: screen.menubarHeight,
+            style: effectiveStyle(for: screen)
+        )
+    }
+
+    func isPositioned(on screen: NSScreen) -> Bool {
+        windowController?.window?.screen?.frame == screen.frame && windowPlacement == placement(on: screen)
+    }
+
     /// Determines the effective style for a selected screen.
     /// - Parameter screen: the screen to check for a notch.
     /// - Returns: the effective style for the screen.
@@ -348,13 +374,15 @@ private extension DynamicNotch {
     /// - Parameter screen: the screen to initialize the window on.
     /// - Parameter orderFront: whether to order the window front immediately (default: true)
     func initializeWindow(screen: NSScreen, orderFront: Bool = true) {
-        // so that we don't have a duplicate window
+        // 显示器或布局变化后沿用原来的展开状态，但重新计算面板位置和悬停。
         deinitializeWindow()
+        if isHovering { isHovering = false }
 
-        notchSize = screen.notchFrameWithMenubarAsBackup.size
-        menubarHeight = screen.menubarHeight
+        let placement = placement(on: screen)
+        notchSize = placement.notchSize
+        menubarHeight = placement.menubarHeight
 
-        let style = effectiveStyle(for: screen)
+        let style = placement.style
         let view = NSHostingView(rootView: NotchContentView(dynamicNotch: self, style: style))
 
         let panel = DynamicNotchPanel(
@@ -363,6 +391,9 @@ private extension DynamicNotch {
             backing: .buffered,
             defer: true
         )
+        if style.isFloating {
+            panel.appearance = NSAppearance(named: .darkAqua)
+        }
         panel.contentView = view
 
         let size = NSSize(
@@ -383,12 +414,12 @@ private extension DynamicNotch {
         )
 
         panel.layoutIfNeeded()
+        windowPlacement = placement
+        windowController = .init(window: panel)
 
         if orderFront {
             panel.orderFrontRegardless()
         }
-
-        windowController = .init(window: panel)
     }
 
     /// Shows the window if it exists but hasn't been ordered front yet.
@@ -409,6 +440,7 @@ private extension DynamicNotch {
 
     /// Deinitializes the window and removes it from the screen.
     func deinitializeWindow() {
+        windowPlacement = nil
         guard let windowController else { return }
         windowController.close()
         self.windowController = nil

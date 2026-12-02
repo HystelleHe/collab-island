@@ -155,7 +155,8 @@ struct NotchView<Expanded, CompactLeading, CompactTrailing>: View where Expanded
     }
 }
 
-private struct NotchHoverArea: NSViewRepresentable {
+struct NotchHoverArea: NSViewRepresentable {
+    var checksOnLayout = false
     let onHover: (Bool) -> Void
 
     func makeNSView(context: Context) -> TrackingView {
@@ -163,16 +164,26 @@ private struct NotchHoverArea: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TrackingView, context: Context) {
+        view.checksOnLayout = checksOnLayout
         view.onHover = onHover
     }
 
     final class TrackingView: NSView {
+        var checksOnLayout = false
         var onHover: ((Bool) -> Void)?
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            guard trackingAreas.isEmpty else { return }
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+            if trackingAreas.isEmpty {
+                addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+            }
+            if checksOnLayout {
+                // 悬浮卡片会滑入并改变尺寸，等布局完成后检查未移动的指针。
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.window?.isVisible == true else { return }
+                    self?.updateHover()
+                }
+            }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
