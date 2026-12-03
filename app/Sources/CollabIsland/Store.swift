@@ -16,20 +16,6 @@ enum NodeState: Equatable {
     var active: Bool { self != .idle }
 }
 
-struct TaskItem: Identifiable, Equatable {
-    enum Status { case run, ok, bad, lost }
-    let id: String
-    let who: String
-    var selfWork = false         // true = 这个 agent 自己动手（claude_start）；false = 被派发的任务
-    var summary: String
-    var kind: String
-    var start: Double
-    let timeoutStart: Double     // 补录派发按事件时间超时，步骤链仍按写入时间排列
-    var end: Double?
-    var status: Status
-    var err: String?
-}
-
 /// 交接光点：from → to（派发：主控→对方；回流：对方→主控）
 struct Flight: Identifiable, Equatable {
     let id = UUID()
@@ -39,8 +25,8 @@ struct Flight: Identifiable, Equatable {
 
 @MainActor final class Store: ObservableObject {
     struct TaskActivity: Equatable {
-        var running = false
-        var recentError = false
+        var tasks = FloatingActivity()
+        var showsIndicator = false
     }
 
     static let timeout = 20.0 * 60, roundGap = 10.0 * 60, synth = 8.0, errShow = 10.0, lostShow = 60.0, live = 20.0
@@ -62,7 +48,11 @@ struct Flight: Identifiable, Equatable {
     var canonical: (String) -> String = { $0 }      // 别名归一（gpt / chatgpt / codex 都算同一个）
     let paths = CollabPaths()
     var dataDir: URL { paths.dataDirectory }
-    private var events: [[String: Any]] = []
+    private struct LoggedEvent {
+        let record: [String: Any]
+        let noticeRound: String?
+    }
+    private var events: [LoggedEvent] = []
     private var lastKey = Store.Key(ts: Date().timeIntervalSince1970 * 1000, seq: Int.max)   // 启动前的事件不播放光点
     private var watcher: DispatchSourceFileSystemObject?
     private var fileWatchers: [String: DispatchSourceFileSystemObject] = [:]   // 记录文件本身（追加写入不一定触发目录通知）
@@ -73,7 +63,7 @@ struct Flight: Identifiable, Equatable {
     private var quotaProcesses: [String: Process] = [:]
     private var lastGeminiRequest: TimeInterval?
     private var lastQuotaData = Data()
-    private var lastRaw = ""
+    private var lastRaw = (real: "", demo: "")
 
     func start() { watch(); watchFiles(); reload() }
 
@@ -92,7 +82,7 @@ struct Flight: Identifiable, Equatable {
         let now = Date()
         refreshQuotaTime(now)
         // 录屏只展示已缓存的额度，悬停时不运行用量查询 CLI。
-        guard refreshGemini, !events.contains(where: { ($0["round"] as? String)?.hasPrefix("showcase-") == true }) else { return }
+        guard refreshGemini, !events.contains(where: { ($0.record["round"] as? String)?.hasPrefix("showcase-") == true }) else { return }
         if let sampled = quota["gemini"]?.sampledAt,
            (0..<30 * 60).contains(now.timeIntervalSince(sampled)) { return }
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -188,24 +178,46 @@ struct Flight: Identifiable, Equatable {
 
     func reload() {
         // 真实交接记录 + 演示记录（演示单独存一个文件，不会挤掉真实记录）
-        let txt = ((try? String(contentsOf: dataDir.appendingPathComponent("events.jsonl"), encoding: .utf8)) ?? "") + "\n" +
-                  ((try? String(contentsOf: dataDir.appendingPathComponent("demo-events.jsonl"), encoding: .utf8)) ?? "")
+        let real = (try? String(contentsOf: dataDir.appendingPathComponent("events.jsonl"), encoding: .utf8)) ?? ""
+        let demo = (try? String(contentsOf: dataDir.appendingPathComponent("demo-events.jsonl"), encoding: .utf8)) ?? ""
         let qd = (try? Data(contentsOf: dataDir.appendingPathComponent("quota.json"))) ?? Data()
         if qd != lastQuotaData {
             lastQuotaData = qd
             quota = QuotaRow.parse(qd)
         }
         refreshQuotaTime()
-        if txt != lastRaw {
-            lastRaw = txt
-            events = txt.split(separator: "\n").compactMap { line -> [String: Any]? in
-                guard let d = line.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                      Store.valid(o) else { return nil }
-                return o
-            }.sorted { Store.key($0) < Store.key($1) }
+        if (real, demo) != lastRaw {
+            lastRaw = (real, demo)
+            events = Self.decodeEvents(real: real, demo: demo)
             spawnFlights()
         }
         recompute()
+    }
+
+    private static func decodeEvents(real: String, demo: String) -> [LoggedEvent] {
+        func records(_ text: String, source: String) -> [(record: [String: Any], source: String)] {
+            text.split(separator: "\n").compactMap { line in
+                guard let data = line.data(using: .utf8),
+                      let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      valid(record) else { return nil }
+                return (record, source)
+            }
+        }
+        let sorted = (records(real, source: "real") + records(demo, source: "demo"))
+            .sorted { key($0.record) < key($1.record) }
+        var markers: [String: String] = [:]
+        var previous: [String: Double] = [:]
+        return sorted.map { record, source in
+            let time = key(record).ts / 1000
+            // 各自使用真实日志和演示日志的轮次标记，演示不会给真实任务分组。
+            if let last = previous[source], time - last > roundGap { markers[source] = nil }
+            if record["event"] as? String == "round_start", let id = record["task"] as? String {
+                markers[source] = "\(source):marker:\(id):\(time)"
+            }
+            previous[source] = time
+            let named = (record["round"] as? String).flatMap { $0.isEmpty ? nil : "\(source):round:\($0)" }
+            return LoggedEvent(record: record, noticeRound: named ?? markers[source])
+        }
     }
 
     /// 排序键：先按写入时间（普通事件即 ts），同一毫秒再按序号（seq）。
@@ -233,7 +245,8 @@ struct Flight: Identifiable, Equatable {
         let now = Date().timeIntervalSince1970 * 1000
         let hub = hubProvider() ?? "claude"
         var mx = lastKey, batch: [Flight] = []
-        for e in events {
+        for entry in events {
+            let e = entry.record
             let ts = (e["ts"] as! NSNumber).doubleValue, k = Store.key(e)
             guard k > lastKey else { continue }
             mx = max(mx, k)
@@ -261,8 +274,10 @@ struct Flight: Identifiable, Equatable {
         let now = Date().timeIntervalSince1970
         let hub = hubProvider()
         var tasks: [String: TaskItem] = [:], order: [String] = [], roundFrom = -1, seen: [String] = []
+        var noticeRounds: [String: String] = [:]
         func see(_ s: String) { if !seen.contains(s) { seen.append(s) } }
-        for e in events {
+        for entry in events {
+            let e = entry.record
             let ev = e["event"] as! String, id = e["task"] as! String, ts = (e["ts"] as! NSNumber).doubleValue / 1000
             if ev == "round_start" { roundFrom = order.count; continue }
             if ev == "dispatch" || ev == "claude_start" {
@@ -272,6 +287,7 @@ struct Flight: Identifiable, Equatable {
                 see(who)
                 tasks[id] = TaskItem(id: id, who: who, selfWork: selfWork, summary: e["summary"] as? String ?? "", kind: e["kind"] as? String ?? "",
                                      start: Store.key(e).ts / 1000, timeoutStart: ts, end: nil, status: .run)
+                noticeRounds[id] = entry.noticeRound
                 order.append(id)
             } else if var t = tasks[id], ["return", "error", "claude_done"].contains(ev) {
                 t.end = Store.key(e).ts / 1000; t.status = ev == "error" ? .bad : .ok; t.err = e["summary"] as? String
@@ -297,11 +313,18 @@ struct Flight: Identifiable, Equatable {
         var st: [String: NodeState] = [:], focus: [String: TaskItem] = [:]
         for t in ext { st[t.who] = t.selfWork ? .write : .working(review: t.kind == "review"); focus[t.who] = t }
         var next: Double = .infinity
-        var taskActivity = TaskActivity(running: !ext.isEmpty || !mine.isEmpty)
+        var taskActivity = TaskActivity()
+        for task in list {
+            let id = FloatingTaskID(id: task.id, start: task.start, round: noticeRounds[task.id])
+            if task.status == .run {
+                taskActivity.tasks.running.insert(id)
+            } else if let end = task.end, now - end < Store.live {
+                taskActivity.tasks.finished.insert(id)
+            }
+        }
         for k in Set(list.map(\.who)) {
             guard let last = list.last(where: { $0.who == k }) else { continue }
             if last.status == .bad, let e = last.end, now - e < Store.errShow {
-                taskActivity.recentError = true
                 st[k] = .error; focus[k] = last; next = min(next, e + Store.errShow)
             }
             if last.status == .lost, now - last.timeoutStart - Store.timeout < Store.lostShow { st[k] = .lost; focus[k] = last; next = min(next, last.timeoutStart + Store.timeout + Store.lostShow) }
@@ -314,9 +337,10 @@ struct Flight: Identifiable, Equatable {
         }
         for t in list where t.status == .run { next = min(next, t.timeoutStart + Store.timeout) }
         let lastAct = rnd.compactMap(\.end).max() ?? 0
-        // 展开卡片保留已完成步骤，指示条只显示仍在运行的任务或短时错误。
-        let live = taskActivity.running || (lastAct > 0 && now - lastAct < Store.live)
-        if live && !taskActivity.running { next = min(next, lastAct + Store.live) }
+        // 展开卡片保留已完成步骤，刘海的活跃状态沿用原有口径。
+        let running = !ext.isEmpty || !mine.isEmpty
+        let live = running || (lastAct > 0 && now - lastAct < Store.live)
+        if live && !running { next = min(next, lastAct + Store.live) }
 
         for k in Set(states.keys).union(st.keys) where states[k] != st[k] { stateSince[k] = Date() }
         if states != st { states = st }
@@ -325,6 +349,7 @@ struct Flight: Identifiable, Equatable {
         if round != rnd { round = rnd }
         if seenAgents != seen { seenAgents = seen }
         if isLive != live { isLive = live }
+        taskActivity.showsIndicator = running || st.values.contains { $0.active && $0 != .lost }
         if self.taskActivity != taskActivity { self.taskActivity = taskActivity }
 
         deadline?.cancel()

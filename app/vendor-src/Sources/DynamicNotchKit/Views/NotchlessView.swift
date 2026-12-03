@@ -31,7 +31,7 @@ struct NotchlessView<Expanded, CompactLeading, CompactTrailing>: View where Expa
 public struct FloatingCard<Content: View>: View {
     let content: Content
     let cornerRadius: CGFloat
-    let squareTop: Bool    // 贴着屏幕顶边时上方不做圆角
+    let squareTop: Bool    // 贴着屏幕顶边时使用直角，顶边与屏幕边缘连成一体。
 
     public init(content: Content, cornerRadius: CGFloat = 20, squareTop: Bool = false) {
         self.content = content
@@ -51,6 +51,7 @@ public struct FloatingCard<Content: View>: View {
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                    .mask { Rectangle().padding(.top, squareTop ? 1 : 0) }
                     .allowsHitTesting(false)
             }
     }

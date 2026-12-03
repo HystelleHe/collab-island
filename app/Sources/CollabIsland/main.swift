@@ -1,6 +1,6 @@
 // 协同岛（原生版）—— 基于 DynamicNotchKit（MIT）的刘海组件。
 // 刘海屏：平时在刘海左右显示 logo（compact），悬停展开卡片。
-// 无刘海屏：空闲时隐藏，有状态时显示细指示条，屏顶中央短暂停留后展开。
+// 无刘海屏：有活动时显示贴顶黑岛，屏顶中央短暂停留后展开。
 import AppKit
 import SwiftUI
 import Combine
@@ -23,9 +23,9 @@ import DynamicNotchKit
     let reviews = MCPReviewWindow()
     let cfg = ConfigStore()
     lazy var settings = SettingsWindowController(cfg: cfg, store: store)
-    private lazy var floating = FloatingIsland(content: { [store, cfg, reviews] in
-        ExpandedRoot(store: store, cfg: cfg, reviews: reviews)
-    }, onExpand: { [weak self] in self?.refreshCardQuota() })
+    private lazy var floating = FloatingIsland(store: store, cfg: cfg, reviews: reviews) { [weak self] in
+        self?.refreshCardQuota()
+    }
     private var notch: DynamicNotch<AnyView, AnyView, AnyView>!
     private var bag = Set<AnyCancellable>()
     private var hoverTask: Task<Void, Never>?
@@ -56,13 +56,15 @@ import DynamicNotchKit
         notch.transitionConfiguration.skipIntermediateHides = true   // 收起/展开直接变形，不先消失再出现
 
         notch.$isHovering.removeDuplicates().sink { [weak self] h in self?.hoverChanged(h) }.store(in: &bag)
-        Publishers.CombineLatest(
+        Publishers.CombineLatest3(
             store.$taskActivity,
-            reviews.$pendingCount.map { $0 > 0 }.removeDuplicates()
-        ).sink { [weak self] activity, pending in
-            self?.floating.setStatus(FloatingStatus(running: activity.running, error: activity.recentError, pendingReview: pending))
+            reviews.$pendingCount.map { $0 > 0 }.removeDuplicates(),
+            store.$flights.map { !$0.isEmpty }.removeDuplicates()
+        ).sink { [weak self] activity, pending, hasFlight in
+            self?.floating.setActivity(activity, pendingReview: pending, hasFlight: hasFlight)
         }.store(in: &bag)
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .handleEvents(receiveOutput: { [weak self] _ in self?.refreshFloatingDisplay() })
             .debounce(for: .seconds(0.6), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.settle() }.store(in: &bag)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
@@ -72,7 +74,9 @@ import DynamicNotchKit
         if ProcessInfo.processInfo.environment["COLLAB_SETTINGS_RENDER"] != nil { DispatchQueue.main.async { self.settings.show() } }
         #endif
         _ = settings.integrator.desktop  // 启动时安装 helper，并恢复待生效的 Claude 配置操作
-        cfg.$config.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.store.recompute() } }.store(in: &bag)
+        cfg.$config.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.store.recompute() }
+        }.store(in: &bag)
         store.start()
         store.startQuotaRefresh()
         reviews.start()
@@ -97,6 +101,13 @@ import DynamicNotchKit
     private func refreshCardQuota() {
         let showsGeminiQuota = cfg.enabled.contains { Presets.find($0.id)?.quotaKey == "gemini" }
         store.quotaCardOpened(refreshGemini: showsGeminiQuota)
+    }
+
+    private func refreshFloatingDisplay() {
+        // 外接屏窗口即时移走，避免旧窗口或计时器在显示器稳定前继续运行。
+        guard displayTarget?.hasNotch == false else { return }
+        if let screen, screen.safeAreaInsets.top == 0 { floating.show(on: screen) }
+        else { floating.deactivate() }
     }
 
     private func settle() {
@@ -150,21 +161,22 @@ import DynamicNotchKit
     fileprivate func renderPreview(to path: String) {
         let env = ProcessInfo.processInfo.environment
         let style = env["COLLAB_RENDER_STYLE"]
-        let light = style == "floating" || style == "indicator"
-        store.reload()
+        let light = style == "floating" || (style == "indicator" && env["COLLAB_RENDER_MENU_BAR"] != "dark")
         let content: AnyView
         if style == "indicator" {
-            let status = env["COLLAB_RENDER_STATUS"].flatMap(FloatingStatus.init(rawValue:)) ?? .live
-            content = AnyView(FloatingIndicator(status: status, animated: false))
+            content = AnyView(indicatorPreview(mode: env["COLLAB_RENDER_STATUS"])
+                .frame(width: 420, height: 24)
+                .background(light ? Color(white: 0.9) : Color(white: 0.16)))
         } else if style == "floating" {
-            content = AnyView(FloatingCard(content: ExpandedRoot(store: store, cfg: cfg, reviews: reviews)))
+            store.reload()
+            content = AnyView(FloatingCard(content: ExpandedRoot(store: store, cfg: cfg, reviews: reviews), squareTop: true)
+                .padding([.horizontal, .bottom], 20)
+                .background(Color(white: 0.9)))
         } else {
+            store.reload()
             content = AnyView(ExpandedView(store: store, cfg: cfg).padding(15).background(.black))
         }
-        let renderer = ImageRenderer(content: content
-            .padding(light ? 20 : 0)
-            .background(light ? Color(nsColor: .windowBackgroundColor) : .black)
-            .environment(\.colorScheme, light ? .light : .dark))
+        let renderer = ImageRenderer(content: content.environment(\.colorScheme, light ? .light : .dark))
         renderer.scale = 2
         var image: CGImage?
         if let appearance = NSAppearance(named: light ? .aqua : .darkAqua) {
@@ -183,6 +195,28 @@ import DynamicNotchKit
             fputs("无法写入预览 PNG：\(error.localizedDescription)\n", stderr)
             exit(1)
         }
+    }
+    private func indicatorPreview(mode: String?) -> FloatingMenuIndicator {
+        let sample = Store()
+        let ids = cfg.enabled.map(\.id)
+        var states: [String: NodeState] = [:]
+        if mode != "review", let first = ids.first {
+            states[first] = mode == "live" ? .working(review: false) : .error
+        }
+        if mode == "live", let hub = cfg.hubId, let worker = ids.first(where: { $0 != hub }) {
+            states[worker] = .working(review: false)
+            states[hub] = .wait
+            sample.waitingOn = [worker]
+        }
+        if mode != "review" && mode != "error" && mode != "live" {
+            // 补足七个 agent，预览两侧布局和溢出计数。
+            let extras = (1...7).map { "demo-agent-\($0)" }.filter { cfg.agent($0) == nil }
+                .prefix(max(0, 7 - ids.count))
+            sample.seenAgents = Array(extras)
+            for id in extras { states[id] = .working(review: false) }
+        }
+        sample.states = states
+        return FloatingMenuIndicator(store: sample, cfg: cfg, pendingReview: mode != "error" && mode != "live")
     }
     #endif
 }

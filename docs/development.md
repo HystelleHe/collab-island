@@ -19,6 +19,9 @@ open build/CollabIsland.app
 (cd app && swift build)
 (cd app && /usr/bin/python3 -B tools/quota/verify.py)
 (cd app && /usr/bin/python3 -B tools/mcp-runtime/verify.py)
+(cd app && mkdir -p .build && swiftc -module-cache-path .build/floating-module-cache \
+  Sources/CollabIsland/FloatingState.swift Sources/CollabIsland/StepColumns.swift \
+  tools/floating/check.swift -o .build/floating-check && .build/floating-check)
 (cd app && ./build.sh --no-install)
 codesign --verify --deep --strict app/build/CollabIsland.app
 ./scripts/check-sensitive.sh
@@ -26,7 +29,7 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 ./scripts/check-sensitive.sh --staged
 ```
 
-额度与 MCP 验证用隔离 HOME。本地验证涵盖写入并发、旧数据目录兼容、CLI 发现与登录状态、MCP 握手、进程回收、提案审批和事务恢复。发版检查扫描 Git 跟踪与未忽略文件，报告命中类别与行号。自制 App 图标使用固定 SHA-256，重新生成后应审阅图标并更新校验值。
+额度与 MCP 验证用隔离 HOME。本地验证涵盖写入并发、旧数据目录兼容、CLI 发现与登录状态、MCP 握手、进程回收、提案审批和事务恢复。无刘海屏离线检查直接编译 Swift 源码，覆盖 Chrome 全屏标签关闭键坐标、顶边停留、拖动和点击冷却、动画反转、减弱动态及结束提示。分列检查覆盖真实任务、演示并行派发、八步宽度和窄宽度裁列。发版检查扫描 Git 跟踪与未忽略文件，报告命中类别与行号。自制 App 图标使用固定 SHA-256，重新生成后应审阅图标并更新校验值。
 
 如需用已登录的 `codex` 和 `agy` 做集成测试，可为专用测试目录授权，再运行 `cd app && tools/mcp-runtime/real_cli_check.sh <项目ID> '<可核对的问题>' '<预期单行答案>'`。加 `--collaborate` 会额外创建待审提案。手验 App 时运行「演示」并检查卡片是否显示并行步骤、鼠标移入卡片后是否保持展开、移出后是否收起。
 
@@ -38,10 +41,12 @@ codesign --verify --deep --strict app/build/CollabIsland.app
 COLLAB_DEBUG=1 ./build/CollabIsland.app/Contents/MacOS/CollabIsland
 ```
 
-1. 合盖，仅保留外接屏。无运行任务、近期错误和待审批时，屏顶完全隐藏。运行演示或一轮真实任务，菜单栏下沿正中应出现约 120×6 pt 的蓝色呼吸条。任务结束后应隐藏。待审批呈琥珀色，近期失败呈红色。状态重叠时优先显示红色，其次琥珀色。菜单栏按钮应可正常点击。
-2. 将指针移到屏顶中央左右各 160 pt、距顶边 30 pt 以内，或指示条附近。停住约 120 ms 应展开，快速掠过应取消，顶到最上面 2 pt 内应立即展开。空闲时也能唤醒。分别在系统浅色和深色模式下检查卡片、额度条和右键菜单。
-3. 指针在触发区或卡片窗口及其 8 pt 外扩范围内时，卡片应保持展开。离开两处约 350 ms 后应隐藏或恢复指示条。中途移回应取消收起。让任务结束或审批状态变化，检查窗口尺寸变化后仍按最新边界判断。
-4. 有两块无刘海屏时，把鼠标从卡片快速甩到另一块屏，卡片应收起。开盖切回内建刘海屏后，确认面板回到刘海，两侧图标和原有的 300 ms 展开、350 ms 收起行为仍正常。
+1. 合盖，仅保留外接屏。运行演示或一轮真实任务。检查菜单栏正中黑岛紧贴屏顶、高度与菜单栏一致、下角为圆角。图标分布、主控位置、空闲变暗、等待倾斜和 `+N` 应与内置屏一致。跨侧交接光点应飞过中央留空，错误用原有红色状态提示，待审批用琥珀色图标。卡片关闭时点击应穿过黑岛。空闲时黑岛淡出并移除。
+2. 将指针顶到屏幕最上沿 2 pt 内、中央左右各 100 pt 内，停住约 250 ms 应展开。快速掠过、在岛内但离顶边超过 2 pt、按住任意鼠标键拖动、点击后 500 ms 内都应保持关闭。全屏 Chrome 里在顶部正中下方停住并点击标签关闭键，确认不会展开。检查岛与卡片过渡顺畅，贴顶卡片上角为直角，额度、审批和右键菜单可用。
+3. 从卡片和 2 pt 顶边带甩开鼠标。日志 `leave` → `collapse animation start` 应约 100 ms，随后约 200 ms 到 `window closed`。分别在宽限内、收回中移回卡片或顶到最上沿，确认取消或平滑反转，同一轮只有一条开窗日志。卡片收回后，有活动时黑岛恢复。启用系统「减弱动态效果」后，卡片应在宽限结束时直接收起，黑岛保持静止。
+4. 在任务运行中切入原生全屏，再测试浏览器视频或应用自己的铺满全屏。动态图应消失，退出全屏后恢复。普通桌面也测试菜单栏自动隐藏，确认菜单栏收起时动态图随之消失。对于程序化窗口变化，系统已授权辅助功能时会额外接收窗口缩放和焦点通知，基础检测使用前台应用、Space、菜单栏和鼠标窗口操作事件。
+5. 在桌面和全屏各完整结束一轮任务。鼠标停在屏幕下方，最后任务结束约 2 秒后卡片应出现一次，约 3 秒后自动收回。第二次让鼠标在展示期间移入，确认卡片保持展开，移出后收起。展示期间继续在原应用输入，确认键盘焦点未切换。再测试两秒内开始新任务、清除演示记录、启动时只有旧完成记录和失联超时，确认无额外提示。
+6. 鼠标跨屏甩开后确认卡片收起。展开或收回途中开盖切到内建刘海屏，旧面板应关闭。刘海两侧图标和原来的 300 ms 展开、350 ms 收起行为应正常。两种屏幕的步骤链都应横排。起点相差至多 5 秒并且与列首确实重叠的步骤同列，最多三行。
 
 ## 宣传片录屏演示
 
@@ -69,9 +74,10 @@ COLLAB_DEBUG=1 ./build/CollabIsland.app/Contents/MacOS/CollabIsland
 | --- | --- |
 | `COLLAB_DEBUG=1` | 通过 `NSLog` 记录无刘海屏的监听安装、计时开始或取消、展开和收起，附鼠标坐标、触发区命中和卡片 frame |
 | `COLLAB_RENDER` | 预览 PNG 的输出路径，完成后退出 |
-| `COLLAB_RENDER_STYLE=floating` | 让 `COLLAB_RENDER` 在浅色背景上渲染实际悬浮卡片的黑底、描边和内容 |
-| `COLLAB_RENDER_STYLE=indicator` | 渲染悬浮指示条的静态预览 |
-| `COLLAB_RENDER_STATUS=live\|error\|review` | 选择指示条预览颜色，默认 `live` |
+| `COLLAB_RENDER_STYLE=floating` | 在浅色背景上渲染贴顶卡片，显示直角、侧边及底边描边 |
+| `COLLAB_RENDER_STYLE=indicator` | 渲染复用两侧 logo 的模拟刘海静态预览 |
+| `COLLAB_RENDER_MENU_BAR=light\|dark` | 选择预览的菜单栏背景，默认 `light` |
+| `COLLAB_RENDER_STATUS=live\|error\|review` | 分别预览运行、错误或审批，默认展示混合状态和 `+N` |
 | `COLLAB_HOVER_STEP` | 渲染卡片时预选步骤 |
 | `COLLAB_SETTINGS_RENDER` / `COLLAB_SETTINGS_TAB` | 导出设置窗口 PNG，可指定设置页索引 0 到 3 |
 | `COLLAB_MCP_REVIEW_JOB` / `COLLAB_REVIEW_RENDER` | 打开某个审批回执并导出窗口 PNG |
@@ -86,15 +92,17 @@ COLLAB_DEBUG=1 ./build/CollabIsland.app/Contents/MacOS/CollabIsland
 cd app
 swift build
 COLLAB_RENDER="$PWD/.build/floating-light.png" COLLAB_RENDER_STYLE=floating .build/debug/CollabIsland
-for preview_status in live error review; do
-  COLLAB_RENDER="$PWD/.build/indicator-$preview_status.png" COLLAB_RENDER_STYLE=indicator \
-    COLLAB_RENDER_STATUS="$preview_status" .build/debug/CollabIsland
+for menu_bar in light dark; do
+  COLLAB_RENDER="$PWD/.build/indicator-$menu_bar.png" COLLAB_RENDER_STYLE=indicator \
+    COLLAB_RENDER_MENU_BAR="$menu_bar" .build/debug/CollabIsland
 done
-open .build/floating-light.png .build/indicator-*.png
+open .build/floating-light.png .build/indicator-light.png .build/indicator-dark.png
 ```
 
 ## 维护入口
 
-调整刘海交互看 `app/Sources/CollabIsland/main.swift` 和 `Views.swift`。无刘海屏的触发区、计时、窗口位置和指示条在 `FloatingIsland.swift`，状态信号来自 `Store.swift` 与审批计数。卡片配色与圆角在 vendored DynamicNotchKit 的 `NotchlessView.swift`。数据目录规则同时维护 `app/Sources/CollabMCP/CollabPaths.swift` 与 `scripts/collab_paths.py`。改额度采样看 `scripts/collab_quota.py` 和 `Quota.swift`，改 CLI 策略看 `MCPAdapters.swift`，改审批看 `MCPReviewWindow.swift` 与 `Sources/CollabMCP/` 的事务实现。更新 DynamicNotchKit 时复核鼠标跟踪、收起和展开过渡以及第三方许可。
+无刘海屏的触发区、停留、点击冷却、收回和结束提示在 `FloatingState.swift`，窗口位置和系统事件订阅在 `FloatingIsland.swift`。菜单栏黑岛与全屏判定在 `FloatingMenuBar.swift`，两侧的图标和飞行动效在 `Views.swift`，显示信号来自 `Store.swift` 的活动、飞行光点和审批计数。两种屏幕共享 `StepColumns.swift` 的分列规则和宽度常量。最近八步各占一列时共 376 pt，宽度不足时从最早一列起裁掉。更改这些规则后重跑离线检查。结束提示要求任务有明确回执，使用事件的 `round` 或 `round_start` 标记去重。旧日志无轮次标记时，每次从忙碌转为稳定空闲视为一轮。贴顶卡片的描边和圆角在 vendored DynamicNotchKit 的 `NotchlessView.swift`。
+
+调整刘海交互看 `app/Sources/CollabIsland/main.swift` 和 `Views.swift`。数据目录规则同时维护 `app/Sources/CollabMCP/CollabPaths.swift` 与 `scripts/collab_paths.py`。改额度采样看 `scripts/collab_quota.py` 和 `Quota.swift`，改 CLI 策略看 `MCPAdapters.swift`，改审批看 `MCPReviewWindow.swift` 与 `Sources/CollabMCP/` 的事务实现。更新 DynamicNotchKit 时复核鼠标跟踪、收起和展开过渡以及第三方许可。
 
 新增运行脚本时同步检查 `app/build.sh` 的打包清单。更新后重新构建，用上面的验证命令和本地演示验收。

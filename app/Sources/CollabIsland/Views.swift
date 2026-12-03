@@ -72,11 +72,12 @@ struct NodeView: View {
     var low = false
     var staticBright = false          // 展开卡片里"已完成"的步骤：全亮、静止
     var waitDir = 0
+    var animated = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !state.active)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !state.active || !animated)) { ctx in
             let t = ctx.date.timeIntervalSince(since)
-            let m = motion(t)
+            let m = animated ? motion(t) : motion(0)
             ZStack {
                 Circle().fill(low ? Palette.warn : look.color)
                     .frame(width: size * 1.1, height: size * 1.1).blur(radius: size * 0.33)
@@ -93,7 +94,7 @@ struct NodeView: View {
             }
             .frame(width: size + 6, height: size + 6)
         }
-        .animation(.smooth(duration: 0.35), value: state)
+        .animation(animated ? .smooth(duration: 0.35) : nil, value: state)
     }
 
     @ViewBuilder var icon: some View {
@@ -149,9 +150,13 @@ struct FlightLayer: View {
     let flights: [Flight]
     let otherSide: [String]
     let colorOf: (String) -> Color
-    let midY: CGFloat = 12
+    var midY: CGFloat = 12
+    var centerGap: CGFloat? = nil   // 模拟刘海的黑底连续，光点可以飞过中央。
 
     var width: CGFloat { IslandLayout.width(ids.count) }
+    var canvasWidth: CGFloat {
+        centerGap.map { width + $0 + IslandLayout.width(otherSide.count) } ?? width
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: flights.isEmpty)) { ctx in
@@ -172,12 +177,19 @@ struct FlightLayer: View {
                 for (pt, r, c) in dots { g.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)), with: .color(c)) }
             }
         }
-        .frame(width: width)
+        .frame(width: canvasWidth)
         .allowsHitTesting(false)
     }
 
     func segment(_ f: Flight, _ p: Double) -> (from: CGFloat, to: CGFloat, p: Double)? {
         let a = ids.firstIndex(of: f.from).map(IslandLayout.x), b = ids.firstIndex(of: f.to).map(IslandLayout.x)
+        if let centerGap {
+            let offset = width + centerGap
+            let from = a ?? otherSide.firstIndex(of: f.from).map { offset + IslandLayout.x($0) }
+            let to = b ?? otherSide.firstIndex(of: f.to).map { offset + IslandLayout.x($0) }
+            guard let from, let to else { return nil }
+            return (from, to, p)
+        }
         if let a, let b { return (a, b, p) }                       // 同一侧
         let edge = isLeading ? width + 6 : -6                       // 刘海那一边
         if let a, otherSide.contains(f.to), p <= 0.45 { return (a, edge, p / 0.45) }
@@ -191,24 +203,29 @@ struct SideView: View {
     @ObservedObject var store: Store
     @ObservedObject var cfg: ConfigStore
     let leading: Bool
+    var layout: IslandLayout? = nil
+    var animated = true
+    var showsFlights = true
 
     var body: some View {
-        let lay = IslandLayout.make(cfg, store)
+        let lay = layout ?? IslandLayout.make(cfg, store)
         let ids = leading ? lay.left : lay.right
         let dir = lay.waitDir(hub: cfg.hubId, waiting: store.waitingOn)
         return HStack(spacing: IslandLayout.gap) {
             ForEach(ids, id: \.self) { id in
                 let look = cfg.look(id)
                 NodeView(look: look, state: store.state(id), since: store.stateSince[id] ?? .distantPast,
-                         low: isLow(store, look), waitDir: dir)
+                         low: isLow(store, look), waitDir: dir, animated: animated)
             }
             if !leading && lay.hidden > 0 {
                 Text("+\(lay.hidden)").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5))
             }
         }
         .overlay(alignment: .leading) {
-            FlightLayer(ids: ids, isLeading: leading, flights: store.flights, otherSide: leading ? lay.right : lay.left,
-                        colorOf: { cfg.look($0).color })
+            if showsFlights {
+                FlightLayer(ids: ids, isLeading: leading, flights: store.flights, otherSide: leading ? lay.right : lay.left,
+                            colorOf: { cfg.look($0).color })
+            }
         }
         .contentShape(Rectangle())
         .modifier(IslandMenu())
@@ -261,8 +278,8 @@ struct GlowLine: View {
             Capsule().fill(g).frame(height: 5).blur(radius: 3).opacity(0.55)
             Capsule().fill(g).frame(height: 1.6)
         }
-        .frame(width: 22, height: 8)
         .padding(.horizontal, 2)
+        .frame(width: StepColumns.connectorWidth, height: 8)
     }
 }
 
@@ -272,6 +289,8 @@ struct ExpandedRoot: View {
     @ObservedObject var store: Store
     @ObservedObject var cfg: ConfigStore
     @ObservedObject var reviews: MCPReviewWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var followsReduceMotion = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -281,7 +300,7 @@ struct ExpandedRoot: View {
                 }
                 .buttonStyle(.bordered)
             }
-            ExpandedView(store: store, cfg: cfg)
+            ExpandedView(store: store, cfg: cfg, animated: !followsReduceMotion || !reduceMotion)
         }
     }
 }
@@ -289,6 +308,7 @@ struct ExpandedRoot: View {
 struct ExpandedView: View {
     @ObservedObject var store: Store
     @ObservedObject var cfg: ConfigStore
+    var animated = true
     #if DEBUG
     @State private var hoveredStep: String? = ProcessInfo.processInfo.environment["COLLAB_HOVER_STEP"]   // 调试：渲染时直接展开某一步的气泡
     #else
@@ -300,17 +320,18 @@ struct ExpandedView: View {
             if store.isLive && !store.round.isEmpty { steps }
             if !quotaAgents.isEmpty { quotaRows }
         }
-        .frame(width: 380)
+        .frame(width: StepColumns.cardWidth)
         .modifier(IslandMenu())
     }
 
     var steps: some View {
-        let cols = columns(store.round.suffix(8))
+        let cols = StepColumns.make(store.round, now: Date().timeIntervalSince1970)
         return HStack(alignment: .center, spacing: 0) {
             ForEach(Array(cols.enumerated()), id: \.offset) { i, col in
                 VStack(spacing: 6) {
                     ForEach(col) { t in stepNode(t, side: i < cols.count / 2 ? .leading : i >= (cols.count + 1) / 2 ? .trailing : .center) }
                 }
+                .frame(width: StepColumns.columnWidth)
                 if i < cols.count - 1 {
                     GlowLine(from: cfg.look(col.last!.who).color, to: cfg.look(cols[i + 1].first!.who).color)
                 }
@@ -333,7 +354,8 @@ struct ExpandedView: View {
             : t.summary.isEmpty ? "任务" : (t.summary.count > 14 ? String(t.summary.prefix(14)) + "…" : t.summary)
         let text = "\(look.name) · \(what) · " +
             (t.status == .run ? "进行中 \(fmtDur(Date().timeIntervalSince1970 - t.start))" : done ? fmtDur((t.end ?? t.start) - t.start) : t.status == .lost ? "没回应" : "出错了")
-        return NodeView(look: look, state: st, since: Date(timeIntervalSince1970: t.start), size: 20, staticBright: done)
+        return NodeView(look: look, state: st, since: Date(timeIntervalSince1970: t.start), size: StepColumns.nodeSize,
+                        staticBright: done, animated: animated)
             .contentShape(Rectangle())
             .onHover { hoveredStep = $0 ? t.id : (hoveredStep == t.id ? nil : hoveredStep) }
             .overlay(alignment: Alignment(horizontal: side, vertical: .bottom)) {
@@ -350,17 +372,7 @@ struct ExpandedView: View {
                 }
             }
             .zIndex(hoveredStep == t.id ? 2 : 0)
-            .animation(.easeOut(duration: 0.12), value: hoveredStep)
-    }
-
-    func columns(_ ts: ArraySlice<TaskItem>) -> [[TaskItem]] {
-        var cols: [[TaskItem]] = [], prevEnd = -1.0
-        let now = Date().timeIntervalSince1970
-        for t in ts {
-            if t.start < prevEnd, !cols.isEmpty { cols[cols.count - 1].append(t) } else { cols.append([t]) }
-            prevEnd = max(prevEnd, t.end ?? now)
-        }
-        return cols
+            .animation(animated ? .easeOut(duration: 0.12) : nil, value: hoveredStep)
     }
 
     /// 只显示读得到额度的 agent（读不到的不画空条）
@@ -403,7 +415,7 @@ struct ExpandedView: View {
                         }
                     }
                 } else {
-                    FlowBar(fraction: Double(pct) / 100, color: col, animated: !muted && pct > 0)
+                    FlowBar(fraction: Double(pct) / 100, color: col, animated: animated && !muted && pct > 0)
                 }
             }
             .opacity(muted ? 0.48 : 1)
