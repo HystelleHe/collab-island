@@ -5,7 +5,7 @@ import CoreGraphics
 
 // 所有时间均为单调时钟秒数。状态机不持有窗口或计时器，可直接离线驱动。
 struct FloatingInteraction {
-    static let dwell = 0.25, clickCooldown = 0.50, grace = 0.10, travel = 0.20, hold = 3.0
+    static let dwell = 0.25, clickCooldown = 0.50, grace = 0.10, travel = 0.20, hold = 1.8
 
     enum Phase { case hidden, opening, open, closing }
     struct Hit {

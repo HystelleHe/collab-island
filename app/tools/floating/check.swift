@@ -135,12 +135,13 @@ import Foundation
         var state = FloatingInteraction()
         state.update(at: 20, hit: away, showsCompletion: true)
         state.update(at: 20.201, hit: away)
-        precondition(state.phase == .open && state.nextWake(after: 20.201) == 23)
-        state.update(at: 22.999, hit: away)
+        precondition(state.phase == .open && state.nextWake(after: 20.201) == 20 + FloatingInteraction.hold)
+        let end = 20 + FloatingInteraction.hold
+        state.update(at: end - 0.001, hit: away)
         precondition(state.phase == .open && state.leftAt == nil)
-        state.update(at: 23, hit: away)
-        state.update(at: 23.101, hit: away)
-        state.update(at: 23.302, hit: away)
+        state.update(at: end, hit: away)
+        state.update(at: end + 0.101, hit: away)
+        state.update(at: end + 0.302, hit: away)
         precondition(state.phase == .hidden, "结束提示应自动收回并关闭")
 
         state.update(at: 30, hit: away, showsCompletion: true)
